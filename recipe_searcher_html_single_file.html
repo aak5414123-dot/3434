@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>食譜搜尋器（單檔 HTML）</title>
+  <style>
+    :root{--bg:#f7fafc;--card:#fff;--muted:#6b7280;--accent:#4f46e5}
+    *{box-sizing:border-box}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans TC',Arial; margin:0; background:var(--bg); color:#111}
+    .container{max-width:1100px;margin:24px auto;padding:18px}
+    header{display:flex;align-items:center;justify-content:space-between}
+    h1{margin:0;font-size:20px}
+    form{display:grid;grid-template-columns:1fr 220px 220px;gap:10px;margin-top:12px}
+    input,select,button{padding:10px;border:1px solid #e6e9ef;border-radius:8px;font-size:14px}
+    button{cursor:pointer;background:var(--accent);color:white;border:none}
+    .controls{display:flex;gap:8px;margin-top:10px}
+    .controls button{background:transparent;color:var(--accent);border:1px solid var(--accent);padding:8px 12px}
+    .meta{font-size:13px;color:var(--muted)}
+    .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:18px}
+    @media(min-width:720px){.grid{grid-template-columns:repeat(3,1fr)}}
+    @media(min-width:1000px){.grid{grid-template-columns:repeat(4,1fr)}}
+    .card{background:var(--card);border-radius:10px;overflow:hidden;box-shadow:0 6px 18px rgba(15,23,42,0.06)}
+    .card img{width:100%;height:150px;object-fit:cover;display:block}
+    .card .body{padding:10px}
+    .card .title{font-weight:600;margin:0 0 6px 0}
+    .row{display:flex;gap:8px;align-items:center}
+    .small{font-size:13px;color:var(--muted)}
+
+    .favorites{margin-top:16px}
+    .fav-list{display:flex;gap:10px;flex-wrap:wrap}
+    .fav-item{background:var(--card);padding:8px;border-radius:8px;display:flex;gap:8px;align-items:center;box-shadow:0 3px 8px rgba(0,0,0,0.04)}
+    .fav-item img{width:48px;height:48px;object-fit:cover;border-radius:6px}
+
+    /* modal */
+    .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;padding:20px}
+    .modal{width:100%;max-width:900px;background:var(--card);border-radius:12px;overflow:auto;max-height:90vh}
+    .modal .header{display:flex;justify-content:space-between;align-items:center;padding:14px;border-bottom:1px solid #eef2ff}
+    .modal .content{padding:16px}
+    .ingredients{list-style:disc;padding-left:18px;margin-top:6px}
+    .btn-ghost{background:transparent;border:1px solid #e6e9ef;padding:8px 10px;border-radius:8px}
+    .hint{font-size:13px;color:var(--muted);margin-top:6px}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>食譜搜尋器（單檔 HTML）</h1>
+        <div class="meta">資料來源：TheMealDB（公開 API）</div>
+      </div>
+      <div class="meta">收藏會儲存在你的瀏覽器 localStorage</div>
+    </header>
+
+    <form id="searchForm" onsubmit="return false;">
+      <input id="q" placeholder="輸入菜名（例：Chicken），空白按搜尋會顯示隨機推薦" />
+      <select id="category"><option value="">-- 選擇分類（或留空） --</option></select>
+      <select id="area"><option value="">-- 選擇地區（或留空） --</option></select>
+    </form>
+
+    <div class="controls">
+      <button id="searchBtn">搜尋</button>
+      <button id="clearBtn" class="btn-ghost">清除</button>
+      <button id="randomBtn" class="btn-ghost">隨機 6 道</button>
+      <div style="margin-left:auto" id="loading" class="meta" hidden>載入中…</div>
+    </div>
+
+    <section class="favorites">
+      <h3>收藏</h3>
+      <div id="favList" class="fav-list"><div class="hint">目前沒有收藏。</div></div>
+    </section>
+
+    <section>
+      <h3 style="margin-top:18px">搜尋結果</h3>
+      <div id="results" class="grid"></div>
+      <div id="emptyHint" class="hint">尚無結果，請輸入關鍵字或按「隨機 6 道」。</div>
+    </section>
+  </div>
+
+  <!-- modal placeholder -->
+  <div id="modalRoot"></div>
+
+  <script>
+    const API_BASE = 'https://www.themealdb.com/api/json/v1/1';
+    const el = (id) => document.getElementById(id);
+    const q = el('q');
+    const categorySel = el('category');
+    const areaSel = el('area');
+    const results = el('results');
+    const favList = el('favList');
+    const loading = el('loading');
+    const emptyHint = el('emptyHint');
+    const modalRoot = el('modalRoot');
+
+    let favorites = JSON.parse(localStorage.getItem('r_favs') || '[]');
+
+    function setLoading(v){ loading.hidden = !v; }
+
+    function showEmpty(show){ emptyHint.style.display = show ? 'block' : 'none'; }
+
+    async function fetchJSON(url){
+      const r = await fetch(url);
+      return r.json();
+    }
+
+    function renderFavs(){
+      favList.innerHTML = '';
+      if(favorites.length === 0){ favList.innerHTML = '<div class="hint">目前沒有收藏。</div>'; return }
+      favorites.forEach(m => {
+        const node = document.createElement('div'); node.className='fav-item';
+        node.innerHTML = `
+          <img src="${m.strMealThumb}" alt="" />
+          <div style="min-width:120px">
+            <div style="font-weight:600">${m.strMeal}</div>
+            <div class="small">${m.strArea || m.strCategory || ''}</div>
+          </div>
+          <div style="margin-left:auto;display:flex;gap:6px">
+            <button onclick='openDetails(${JSON.stringify(m).replace(/'/g,"\\'")})' class="btn-ghost">查看</button>
+            <button onclick='toggleFav(${m.idMeal})' class="btn-ghost">移除</button>
+          </div>
+        `;
+        favList.appendChild(node);
+      })
+    }
+
+    function saveFavs(){ localStorage.setItem('r_favs', JSON.stringify(favorites)); renderFavs(); }
+
+    function toggleFav(id){
+      const idx = favorites.findIndex(x=>x.idMeal==id);
+      if(idx>=0){ favorites.splice(idx,1); saveFavs(); return }
+      // find meal in results by id
+      const found = document.querySelector(`[data-id='${id}']`);
+      if(found){
+        const meal = JSON.parse(found.getAttribute('data-meal'));
+        favorites.unshift(meal); saveFavs();
+      } else {
+        // if not in DOM, try to fetch full meal
+        fetchJSON(`${API_BASE}/lookup.php?i=${id}`).then(d=>{
+          if(d.meals && d.meals[0]){ favorites.unshift(d.meals[0]); saveFavs(); }
+        })
+      }
+    }
+
+    function isFav(id){ return favorites.some(m=>m.idMeal==id); }
+
+    function extractIngredients(meal){
+      const list = [];
+      for(let i=1;i<=20;i++){
+        const ing = meal['strIngredient'+i];
+        const measure = meal['strMeasure'+i];
+        if(ing && ing.trim()) list.push(`${ing.trim()} ${measure?('- '+measure.trim()):''}`);
+      }
+      return list;
+    }
+
+    function openDetails(meal){
+      // meal may be a full object or a small one; if no instructions, fetch lookup
+      const show = (m) => {
+        modalRoot.innerHTML = `
+          <div class="modal-backdrop" onclick="if(event.target.classList.contains('modal-backdrop')) closeModal()">
+            <div class="modal" role="dialog" aria-modal="true">
+              <div class="header">
+                <strong>${m.strMeal}</strong>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <button class="btn-ghost" onclick="toggleFav('${m.idMeal}')">${isFav(m.idMeal)?'移除收藏':'加入收藏'}</button>
+                  <button class="btn-ghost" onclick="closeModal()">關閉</button>
+                </div>
+              </div>
+              <div class="content">
+                <div style="display:grid;grid-template-columns:1fr 2fr;gap:12px">
+                  <div>
+                    <img src="${m.strMealThumb}" style="width:100%;border-radius:8px" />
+                    <div class="small" style="margin-top:8px">類別: ${m.strCategory || '-'} • 地區: ${m.strArea || '-'}</div>
+                  </div>
+                  <div>
+                    <h4>材料</h4>
+                    <ul class="ingredients">${extractIngredients(m).map(i=>'<li>'+i+'</li>').join('')}</ul>
+                    <h4 style="margin-top:12px">作法</h4>
+                    <div style="white-space:pre-wrap;margin-top:6px">${m.strInstructions || '無作法內容'}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      if(meal.strInstructions) show(meal);
+      else {
+        setLoading(true);
+        fetchJSON(`${API_BASE}/lookup.php?i=${meal.idMeal}`).then(d=>{
+          setLoading(false);
+          if(d.meals && d.meals[0]) show(d.meals[0]);
+        }).catch(()=>setLoading(false));
+      }
+    }
+
+    function closeModal(){ modalRoot.innerHTML = ''; }
+
+    function renderResults(list){
+      results.innerHTML = '';
+      if(!list || list.length===0){ showEmpty(true); return }
+      showEmpty(false);
+      list.forEach(m => {
+        const card = document.createElement('div'); card.className='card';
+        const dataMeal = JSON.stringify(m).replace(/'/g,"\\'");
+        card.innerHTML = `
+          <div data-id="${m.idMeal}" data-meal='${dataMeal}' class="card-inner" style="height:100%">
+            <img src="${m.strMealThumb}" alt="" />
+            <div class="body">
+              <div class="title">${m.strMeal}</div>
+              <div class="small">${m.strArea || m.strCategory || ''}</div>
+              <div style="display:flex;gap:8px;margin-top:10px">
+                <button onclick='openDetails(${JSON.stringify(m).replace(/'/g,"\\'")})' style="flex:1" class="btn-ghost">查看</button>
+                <button onclick='toggleFav(${m.idMeal})' class="btn-ghost">${isFav(m.idMeal)?'★':'☆'}</button>
+              </div>
+            </div>
+          </div>
+        `;
+        // put data attributes on outer card for toggleFav fallback
+        const inner = card.querySelector('.card-inner');
+        inner.setAttribute('data-id', m.idMeal);
+        inner.setAttribute('data-meal', dataMeal);
+        results.appendChild(card);
+      })
+    }
+
+    async function loadCategoriesAndAreas(){
+      try{
+        const [cRes, aRes] = await Promise.all([
+          fetchJSON(`${API_BASE}/list.php?c=list`),
+          fetchJSON(`${API_BASE}/list.php?a=list`)
+        ]);
+        (cRes.meals || []).forEach(c=>{
+          const opt = document.createElement('option'); opt.value=c.strCategory; opt.textContent=c.strCategory; categorySel.appendChild(opt);
+        });
+        (aRes.meals || []).forEach(a=>{
+          const opt = document.createElement('option'); opt.value=a.strArea; opt.textContent=a.strArea; areaSel.appendChild(opt);
+        });
+      }catch(e){ console.warn('載入分類失敗',e) }
+    }
+
+    async function doSearch(){
+      setLoading(true);
+      try{
+        const qv = q.value.trim();
+        let items = [];
+        if(qv){
+          const d = await fetchJSON(`${API_BASE}/search.php?s=${encodeURIComponent(qv)}`);
+          items = d.meals || [];
+        } else if(categorySel.value){
+          const d = await fetchJSON(`${API_BASE}/filter.php?c=${encodeURIComponent(categorySel.value)}`);
+          items = d.meals || [];
+        } else if(areaSel.value){
+          const d = await fetchJSON(`${API_BASE}/filter.php?a=${encodeURIComponent(areaSel.value)}`);
+          items = d.meals || [];
+        } else {
+          // random picks: call random.php 6 times
+          const picks = [];
+          for(let i=0;i<6;i++){
+            const d = await fetchJSON(`${API_BASE}/random.php`);
+            if(d.meals && d.meals[0]) picks.push(d.meals[0]);
+          }
+          items = picks;
+        }
+        renderResults(items);
+      }catch(e){ console.error(e); }
+      setLoading(false);
+    }
+
+    document.getElementById('searchBtn').addEventListener('click', doSearch);
+    document.getElementById('randomBtn').addEventListener('click', async ()=>{
+      q.value=''; categorySel.value=''; areaSel.value=''; await doSearch();
+    });
+    document.getElementById('clearBtn').addEventListener('click', ()=>{ q.value=''; categorySel.value=''; areaSel.value=''; results.innerHTML=''; showEmpty(true); });
+
+    // init
+    loadCategoriesAndAreas(); renderFavs(); showEmpty(true);
+  </script>
+</body>
+</html>
